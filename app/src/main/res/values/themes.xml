@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose owns all styling; the platform theme only covers the window before first frame. -->
+    <style name="Theme.GeoProof" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/geoproof_obsidian_carbon</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

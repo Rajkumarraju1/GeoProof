@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GeoProof</string>
+    <string name="app_tagline">Verified Location &amp; Time Camera</string>
+</resources>

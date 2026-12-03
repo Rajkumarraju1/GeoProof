@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="geoproof_obsidian_carbon">#FF0E1013</color>
+    <color name="geoproof_pure_frost">#FFF8FAFC</color>
+    <color name="geoproof_signal_amber">#FFFFB300</color>
+</resources>
