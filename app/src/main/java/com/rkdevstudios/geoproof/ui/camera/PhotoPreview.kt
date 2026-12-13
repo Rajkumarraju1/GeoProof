@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -32,6 +33,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,8 +71,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.rkdevstudios.geoproof.data.PhotoStore
+import com.rkdevstudios.geoproof.data.StampData
+import com.rkdevstudios.geoproof.data.StaticMapRepository
+import com.rkdevstudios.geoproof.render.PhotoProcessor
+import com.rkdevstudios.geoproof.render.OriginalStore
+import com.rkdevstudios.geoproof.render.StampCompositor
+import com.rkdevstudios.geoproof.render.appIconBitmap
 import com.rkdevstudios.geoproof.ui.theme.MutedSteel
+import com.rkdevstudios.geoproof.ui.theme.ObsidianCarbon
 import com.rkdevstudios.geoproof.ui.theme.PureFrost
+import com.rkdevstudios.geoproof.ui.theme.SignalAmber
 import com.rkdevstudios.geoproof.ui.theme.WarningCoral
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -84,13 +95,19 @@ import kotlinx.coroutines.withContext
  *
  * The photo keeps its whole frame (`ContentScale.Fit`) on a solid black canvas, so the dark
  * glass controls read as floating panels over black.
+ *
+ * Edit opens a dark glass sheet over the photo: change the note, switch the clock between
+ * 12h and 24h, then save. The capture moment is never touched, and the result is written as
+ * a new gallery copy so the photo on screen stays exactly as it was. A photo saved before
+ * the stamp data was stored in its EXIF has nothing to redraw, so the sheet says so.
  */
 @Composable
 fun PhotoPreviewOverlay(
     uris: List<Uri>,
     initialIndex: Int,
     onDismiss: () -> Unit,
-    onEdit: (Uri) -> Unit = {}
+    /** Optional host hook. When null the viewer opens its own editor sheet. */
+    onEdit: ((Uri) -> Unit)? = null
 ) {
     if (uris.isEmpty()) return
 
@@ -104,6 +121,73 @@ fun PhotoPreviewOverlay(
     // A zoomed photo keeps its own panning, so the pager only swipes at normal size.
     var zoomed by remember { mutableStateOf(false) }
     LaunchedEffect(pagerState.currentPage) { zoomed = false }
+
+    // The editor sheet and its save state.
+    var editTarget by remember { mutableStateOf<EditTarget?>(null) }
+    var editSaving by remember { mutableStateOf(false) }
+    var editError by remember { mutableStateOf<String?>(null) }
+
+    fun openEditor(uri: Uri) {
+        if (onEdit != null) {
+            onEdit.invoke(uri)
+            return
+        }
+        scope.launch {
+            val stamp = withContext(Dispatchers.IO) { PhotoProcessor.readStamp(context, uri) }
+            editError = null
+            editTarget = EditTarget(uri, stamp)
+        }
+    }
+
+    fun saveEdit(target: EditTarget, note: String, use24Hour: Boolean) {
+        val previous = target.stamp ?: return
+        if (editSaving) return
+        editSaving = true
+        editError = null
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    // The capture moment stays frozen; only the note and the clock style change.
+                    // rawFile travels on, so the next edit uses the same clean frame.
+                    val edited = previous.copy(
+                        note = note.trim().takeIf { it.isNotEmpty() },
+                        use24Hour = use24Hour
+                    )
+                    val map = if (previous.hasFix) {
+                        runCatching {
+                            StaticMapRepository().tile(previous.latitude!!, previous.longitude!!)
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    val stamped = StampCompositor.restamp(
+                        context = context,
+                        previous = previous,
+                        data = edited,
+                        map = map,
+                        icon = appIconBitmap(context),
+                    ) {
+                        PhotoStore.decode(context, target.uri, EDIT_MAX_PX)
+                    }
+                    try {
+                        PhotoProcessor.save(context, stamped, edited)
+                    } finally {
+                        stamped.recycle()
+                    }
+                }
+            }
+            editSaving = false
+            result.onSuccess { saved ->
+                PhotoStore.remember(context, saved)
+                // The new copy is the newest photo, so it sits at the head of the list.
+                items.add(0, saved)
+                editTarget = null
+                pagerState.animateScrollToPage(0)
+            }.onFailure {
+                editError = "Could not save the edited copy"
+            }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(
@@ -142,7 +226,14 @@ fun PhotoPreviewOverlay(
                     if (target != null) {
                         scope.launch {
                             val removed = withContext(Dispatchers.IO) {
-                                PhotoStore.delete(context, target)
+                                // Read the clean frame's name before the entry is gone.
+                                val cleanName = PhotoProcessor.readStamp(context, target)?.rawFile
+                                if (PhotoStore.delete(context, target)) {
+                                    OriginalStore.deleteIfUnused(context, cleanName)
+                                    true
+                                } else {
+                                    false
+                                }
                             }
                             if (removed) {
                                 items.removeAt(index)
@@ -155,11 +246,30 @@ fun PhotoPreviewOverlay(
                         }
                     }
                 },
-                onEdit = { items.getOrNull(pagerState.currentPage)?.let(onEdit) }
+                onEdit = {
+                    items.getOrNull(pagerState.currentPage)?.let(::openEditor)
+                }
             )
+
+            val target = editTarget
+            if (target != null) {
+                EditStampSheet(
+                    stamp = target.stamp,
+                    saving = editSaving,
+                    error = editError,
+                    onCancel = {
+                        editTarget = null
+                        editError = null
+                    },
+                    onSave = { note, use24Hour -> saveEdit(target, note, use24Hour) }
+                )
+            }
         }
     }
 }
+
+/** The photo being edited, with the stamp values read back from its EXIF (null when absent). */
+private data class EditTarget(val uri: Uri, val stamp: StampData?)
 
 /** The round back arrow over the dark photo, shared with the loading and empty note. */
 @Composable
@@ -281,6 +391,199 @@ private fun ViewerAction(
             color = tint,
             textAlign = TextAlign.Center
         )
+    }
+}
+
+/**
+ * The edit sheet: a dark glass panel over a dimmed photo. Only the note and the clock style
+ * can change; the capture moment and the fix stay as they were. The result is a new copy.
+ */
+@Composable
+private fun EditStampSheet(
+    stamp: StampData?,
+    saving: Boolean,
+    error: String?,
+    onCancel: () -> Unit,
+    onSave: (note: String, use24Hour: Boolean) -> Unit,
+) {
+    val shape = RoundedCornerShape(24.dp)
+    var note by remember(stamp) { mutableStateOf(stamp?.note.orEmpty()) }
+    var use24Hour by remember(stamp) { mutableStateOf(stamp?.use24Hour ?: false) }
+    val preview = stamp?.copy(note = note, use24Hour = use24Hour)?.captureTimestamp.orEmpty()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .swallowGestures()
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+                .padding(16.dp)
+                .glassPanel(shape)
+                .padding(20.dp)
+        ) {
+            Text(
+                text = "EDIT PHOTO",
+                style = MaterialTheme.typography.labelSmall,
+                color = SignalAmber
+            )
+            Spacer(Modifier.height(8.dp))
+
+            if (stamp == null) {
+                Text(
+                    text = "This photo has no stamp data to edit. Edit works on photos taken after this update.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedSteel
+                )
+                Spacer(Modifier.height(20.dp))
+                EditPill("CLOSE", onClick = onCancel)
+                return@Column
+            }
+
+            Text(
+                text = "A new copy is saved. The original photo stays in the gallery.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedSteel
+            )
+            Spacer(Modifier.height(16.dp))
+
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it.take(MAX_NOTE_CHARS) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("NOTE", style = MaterialTheme.typography.labelSmall) },
+                textStyle = MaterialTheme.typography.bodyMedium,
+                minLines = 2,
+                maxLines = 3,
+                enabled = !saving,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = PureFrost,
+                    unfocusedTextColor = PureFrost,
+                    disabledTextColor = PureFrost.copy(alpha = 0.6f),
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    disabledContainerColor = Color.Transparent,
+                    cursorColor = SignalAmber,
+                    focusedBorderColor = SignalAmber.copy(alpha = 0.7f),
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
+                    focusedLabelColor = MutedSteel,
+                    unfocusedLabelColor = MutedSteel
+                )
+            )
+
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "CLOCK FORMAT",
+                style = MaterialTheme.typography.labelSmall,
+                color = MutedSteel
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EditPill(
+                    label = "12 HOUR",
+                    selected = !use24Hour,
+                    enabled = !saving,
+                    onClick = { use24Hour = false }
+                )
+                EditPill(
+                    label = "24 HOUR",
+                    selected = use24Hour,
+                    enabled = !saving,
+                    onClick = { use24Hour = true }
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = preview,
+                style = MaterialTheme.typography.labelSmall,
+                color = PureFrost
+            )
+
+            if (error != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = WarningCoral
+                )
+            }
+
+            Spacer(Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
+            ) {
+                EditPill(
+                    label = "CANCEL",
+                    enabled = !saving,
+                    onClick = onCancel
+                )
+                EditPill(
+                    label = if (saving) "SAVING…" else "SAVE COPY",
+                    selected = true,
+                    enabled = !saving,
+                    onClick = { onSave(note, use24Hour) }
+                )
+            }
+        }
+    }
+}
+
+/** One dark glass pill in the edit sheet; [selected] is the amber state. */
+@Composable
+private fun EditPill(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                if (selected) SignalAmber.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f)
+            )
+            .border(
+                1.dp,
+                if (selected) SignalAmber.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.18f),
+                shape
+            )
+            .tapOnly { if (enabled) onClick() }
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = when {
+                selected -> SignalAmber
+                enabled -> PureFrost
+                else -> MutedSteel
+            }
+        )
+    }
+}
+
+/**
+ * Keeps the pager under the sheet from swiping. A child still gets its press first, so the
+ * field and the pills above this layer keep working.
+ */
+private fun Modifier.swallowGestures(): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        while (true) {
+            val event = awaitPointerEvent()
+            event.changes.forEach { if (it.pressed) it.consume() }
+            if (event.changes.none { it.pressed }) break
+        }
     }
 }
 
@@ -444,6 +747,12 @@ private fun ZoomablePhoto(
 
 /** Big enough to read the burned card, small enough to decode on any phone. */
 private const val PREVIEW_MAX_PX = 2048
+
+/** The edit re-stamps from a full-size decode, so the new copy keeps the detail. */
+private const val EDIT_MAX_PX = 4096
+
+/** The same note limit the camera screen uses. */
+private const val MAX_NOTE_CHARS = 120
 
 private const val NORMAL_SCALE = 1f
 private const val DOUBLE_TAP_SCALE = 2.5f

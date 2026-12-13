@@ -12,7 +12,9 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.graphics.createBitmap
 import androidx.exifinterface.media.ExifInterface
+import com.rkdevstudios.geoproof.data.StampData
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -20,6 +22,10 @@ import java.util.Locale
 /**
  * Moves a capture from the camera to the gallery: decoding it upright at full resolution
  * and encoding the stamped frame back out.
+ *
+ * The stamp values are written into the JPEG's EXIF user comment as JSON, so an edit later
+ * can redraw the card without asking the user for the location again. A photo without that
+ * comment is still readable, it just cannot be edited.
  */
 object PhotoProcessor {
 
@@ -90,16 +96,61 @@ object PhotoProcessor {
         return upright
     }
 
-    /** Writes [bitmap] as the final JPEG into Pictures/GeoProof and returns its gallery uri. */
-    fun save(context: Context, bitmap: Bitmap): Uri {
+    /**
+     * Writes [bitmap] as the final JPEG into Pictures/GeoProof and returns its gallery uri.
+     * [stamp] travels with it as JSON in the EXIF user comment, so a later edit can redraw
+     * the card from the same values.
+     */
+    fun save(context: Context, bitmap: Bitmap, stamp: StampData? = null): Uri {
+        val encoded = File.createTempFile("geoproof_save_", ".jpg", context.cacheDir)
+        try {
+            FileOutputStream(encoded).use { out ->
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)) {
+                    "Could not encode the stamped photo"
+                }
+            }
+            if (stamp != null) writeStamp(encoded, stamp)
+            return publish(context, encoded, stamp)
+        } finally {
+            encoded.delete()
+        }
+    }
+
+    /** The stamp values of [uri], or null when the photo carries none (an older capture). */
+    fun readStamp(context: Context, uri: Uri): StampData? = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            StampData.fromJson(ExifInterface(stream).getAttribute(ExifInterface.TAG_USER_COMMENT))
+        }
+    }.getOrNull()
+
+    /** Stores the JSON as ASCII, because the EXIF user comment is not guaranteed UTF-8. */
+    private fun writeStamp(file: File, stamp: StampData) {
+        val exif = ExifInterface(file.absolutePath)
+        exif.setAttribute(ExifInterface.TAG_USER_COMMENT, asciiJson(stamp.toJson()))
+        exif.saveAttributes()
+    }
+
+    private fun asciiJson(json: String): String = buildString(json.length) {
+        for (character in json) {
+            if (character.code in 0x20..0x7E) {
+                append(character)
+            } else {
+                append("\\u")
+                append(character.code.toString(16).padStart(4, '0'))
+            }
+        }
+    }
+
+    /** Creates the gallery entry and copies the finished JPEG into it. */
+    private fun publish(context: Context, file: File, stamp: StampData?): Uri {
         val resolver = context.contentResolver
         val isScoped = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "GeoProof_${fileNameTimestamp()}.jpg")
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.DATE_TAKEN, stamp?.capturedAtMillis ?: System.currentTimeMillis())
             if (isScoped) {
-                put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
                 put(
                     MediaStore.Images.Media.RELATIVE_PATH,
                     "${Environment.DIRECTORY_PICTURES}/GeoProof"
@@ -114,11 +165,7 @@ object PhotoProcessor {
         try {
             val stream = resolver.openOutputStream(uri)
                 ?: error("Could not open the gallery entry")
-            stream.use {
-                check(bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it)) {
-                    "Could not encode the stamped photo"
-                }
-            }
+            stream.use { out -> file.inputStream().use { it.copyTo(out) } }
         } catch (throwable: Throwable) {
             resolver.delete(uri, null, null)
             throw throwable

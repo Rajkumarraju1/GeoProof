@@ -25,6 +25,9 @@ import com.rkdevstudios.geoproof.ui.theme.StampPalette
  * Every size below is dp at [REFERENCE_WIDTH_DP]; the drawing converts them to pixels from
  * the photo width, and the Compose overlay uses the same dp numbers, so both render the
  * same proportions at any camera resolution.
+ *
+ * [bounds] measures the card without drawing it. An edit uses it to find the band the
+ * previous card covered, so the new card replaces it instead of stacking on top.
  */
 object StampCard {
 
@@ -51,6 +54,10 @@ object StampCard {
 
     private const val HEADER_ICON_GAP_DP = 4f
 
+    /** The area the card occupies on a [width] × [height] frame, or null when it does not fit. */
+    fun bounds(width: Int, height: Int, data: StampData): RectF? =
+        measure(width, height, data)?.card
+
     fun draw(
         canvas: Canvas,
         width: Int,
@@ -58,12 +65,154 @@ object StampCard {
         data: StampData,
         map: Bitmap?,
         icon: Bitmap? = null,
+        minCardHeight: Float = 0f,
     ) {
+        val card = measure(width, height, data, minCardHeight) ?: return
+        val cardLeft = card.card.left
+        val cardTop = card.card.top
+        val cardRight = card.card.right
+
+        canvas.drawRoundRect(card.card, card.radius, card.radius, fill(StampPalette.SLATE_GLASS))
+
+        // The accent bar is clipped to the card so its ends follow the rounded corners.
+        canvas.save()
+        canvas.clipPath(Path().apply { addRoundRect(card.card, card.radius, card.radius, Path.Direction.CW) })
+        canvas.drawRect(
+            cardLeft,
+            cardTop,
+            cardLeft + card.accent,
+            cardTop + card.cardHeight,
+            fill(StampPalette.SIGNAL_AMBER),
+        )
+        canvas.restore()
+
+        canvas.drawRoundRect(
+            card.card,
+            card.radius,
+            card.radius,
+            stroke(StampPalette.GRAPHITE_HAIRLINE, card.dp),
+        )
+
+        val mapRect = RectF(
+            cardLeft + card.accent + card.pad,
+            cardTop + card.pad,
+            cardLeft + card.accent + card.pad + card.mapSize,
+            cardTop + card.pad + card.mapSize,
+        )
+        canvas.save()
+        canvas.clipPath(
+            Path().apply {
+                addRoundRect(mapRect, card.mapRadius, card.mapRadius, Path.Direction.CW)
+            }
+        )
+        if (map != null) drawCover(canvas, map, mapRect) else drawOfflineMap(canvas, mapRect, card.dp)
+        canvas.restore()
+        canvas.drawRoundRect(mapRect, card.mapRadius, card.mapRadius, stroke(StampPalette.GRAPHITE_HAIRLINE, card.dp))
+
+        var y = cardTop + card.pad
+
+        fun drawLine(line: StaticLayout) {
+            canvas.save()
+            canvas.translate(card.textLeft, y)
+            line.draw(canvas)
+            canvas.restore()
+            y += line.height + card.step
+        }
+
+        // Header row: the app mark on the amber label, the app icon and name on the right.
+        canvas.save()
+        canvas.translate(card.textLeft, y)
+        card.label.draw(canvas)
+        canvas.restore()
+
+        val iconLeft = cardRight - card.pad - card.brandWidth
+        val iconTop = y + (card.headerHeight - card.iconSize) / 2f
+        val iconRect = RectF(iconLeft, iconTop, iconLeft + card.iconSize, iconTop + card.iconSize)
+        canvas.save()
+        canvas.clipPath(
+            Path().apply {
+                addRoundRect(iconRect, headerIconRadius(card.dp), headerIconRadius(card.dp), Path.Direction.CW)
+            }
+        )
+        if (icon != null) {
+            canvas.drawBitmap(
+                icon,
+                null,
+                iconRect,
+                Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG),
+            )
+        } else {
+            canvas.drawRect(iconRect, fill(StampPalette.OBSIDIAN_RAISED))
+            canvas.drawRoundRect(iconRect, headerIconRadius(card.dp), headerIconRadius(card.dp), stroke(StampPalette.SIGNAL_AMBER, card.dp))
+        }
+        canvas.restore()
+        val metrics = card.brand.fontMetrics
+        canvas.drawText(
+            APP_NAME,
+            iconRect.right + HEADER_ICON_GAP_DP * card.dp,
+            iconRect.centerY() - (metrics.ascent + metrics.descent) / 2f,
+            card.brand,
+        )
+        y += card.headerHeight + card.step
+
+        // The city row is drawn by hand so the flag sits after the ellipsized text.
+        canvas.save()
+        canvas.translate(card.textLeft, y)
+        card.city.draw(canvas)
+        canvas.restore()
+        card.flag?.let {
+            canvas.drawText(
+                it,
+                card.textLeft + card.city.getLineWidth(0) + card.flagGap,
+                y + card.city.getLineBaseline(0),
+                card.flagPaint,
+            )
+        }
+        y += card.city.height + card.step
+        card.street?.let { drawLine(it) }
+        drawLine(card.coordinates)
+        drawLine(card.timestamp)
+        card.note?.let { drawLine(it) }
+    }
+
+    /** Everything the card needs for one frame, measured but not drawn. */
+    private class Measured(
+        val dp: Float,
+        val pad: Float,
+        val accent: Float,
+        val mapSize: Float,
+        val radius: Float,
+        val mapRadius: Float,
+        val textLeft: Float,
+        val label: StaticLayout,
+        val city: StaticLayout,
+        val street: StaticLayout?,
+        val coordinates: StaticLayout,
+        val timestamp: StaticLayout,
+        val note: StaticLayout?,
+        val flagPaint: TextPaint,
+        val flag: String?,
+        val flagGap: Float,
+        val iconSize: Float,
+        val brand: TextPaint,
+        val brandWidth: Float,
+        val headerHeight: Float,
+        val step: Float,
+        val cardHeight: Float,
+        val card: RectF,
+    )
+
+    private fun measure(
+        width: Int,
+        height: Int,
+        data: StampData,
+        minCardHeight: Float = 0f,
+    ): Measured? {
         val dp = width / REFERENCE_WIDTH_DP
         val outer = OUTER_MARGIN_DP * dp
         val cardLeft = outer
         val cardRight = width - outer
-        if (cardRight - cardLeft < dp * 60f) return
+        if (cardRight - cardLeft < dp * 60f) return null
 
         val pad = CARD_PAD_DP * dp
         val accent = ACCENT_BAR_DP * dp
@@ -74,7 +223,7 @@ object StampCard {
 
         val textLeft = cardLeft + accent + pad + mapSize + gap
         val textWidth = (cardRight - pad - textLeft).toInt()
-        if (textWidth <= 0) return
+        if (textWidth <= 0) return null
 
         val address = data.address
         val cityLine = address?.cityOnly ?: "CURRENT POSITION"
@@ -125,106 +274,37 @@ object StampCard {
             step + coordinates.height + step + timestamp.height +
             (note?.let { step + it.height } ?: 0f)
 
-        val cardHeight = maxOf(mapSize, textHeight) + pad * 2
+        // An edit can ask for at least the height of the card it replaces, so the taller old
+        // card is fully covered and no old text shows around the new one.
+        val cardHeight = maxOf(maxOf(mapSize, textHeight) + pad * 2, minCardHeight)
         val cardTop = height - outer - cardHeight
         val card = RectF(cardLeft, cardTop, cardRight, cardTop + cardHeight)
 
-        canvas.drawRoundRect(card, radius, radius, fill(StampPalette.SLATE_GLASS))
-
-        // The accent bar is clipped to the card so its ends follow the rounded corners.
-        canvas.save()
-        canvas.clipPath(Path().apply { addRoundRect(card, radius, radius, Path.Direction.CW) })
-        canvas.drawRect(
-            cardLeft,
-            cardTop,
-            cardLeft + accent,
-            cardTop + cardHeight,
-            fill(StampPalette.SIGNAL_AMBER),
+        return Measured(
+            dp = dp,
+            pad = pad,
+            accent = accent,
+            mapSize = mapSize,
+            radius = radius,
+            mapRadius = mapRadius,
+            textLeft = textLeft,
+            label = label,
+            city = city,
+            street = street,
+            coordinates = coordinates,
+            timestamp = timestamp,
+            note = note,
+            flagPaint = flagPaint,
+            flag = flag,
+            flagGap = flagGap,
+            iconSize = iconSize,
+            brand = brand,
+            brandWidth = brandWidth,
+            headerHeight = headerHeight,
+            step = step,
+            cardHeight = cardHeight,
+            card = card,
         )
-        canvas.restore()
-
-        canvas.drawRoundRect(card, radius, radius, stroke(StampPalette.GRAPHITE_HAIRLINE, dp))
-
-        val mapRect = RectF(
-            cardLeft + accent + pad,
-            cardTop + pad,
-            cardLeft + accent + pad + mapSize,
-            cardTop + pad + mapSize,
-        )
-        canvas.save()
-        canvas.clipPath(
-            Path().apply {
-                addRoundRect(mapRect, mapRadius, mapRadius, Path.Direction.CW)
-            }
-        )
-        if (map != null) drawCover(canvas, map, mapRect) else drawOfflineMap(canvas, mapRect, dp)
-        canvas.restore()
-        canvas.drawRoundRect(mapRect, mapRadius, mapRadius, stroke(StampPalette.GRAPHITE_HAIRLINE, dp))
-
-        var y = cardTop + pad
-
-        fun drawLine(line: StaticLayout) {
-            canvas.save()
-            canvas.translate(textLeft, y)
-            line.draw(canvas)
-            canvas.restore()
-            y += line.height + step
-        }
-
-        // Header row: the app mark on the amber label, the app icon and name on the right.
-        canvas.save()
-        canvas.translate(textLeft, y)
-        label.draw(canvas)
-        canvas.restore()
-
-        val iconLeft = cardRight - pad - brandWidth
-        val iconTop = y + (headerHeight - iconSize) / 2f
-        val iconRect = RectF(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize)
-        canvas.save()
-        canvas.clipPath(
-            Path().apply {
-                addRoundRect(iconRect, headerIconRadius(dp), headerIconRadius(dp), Path.Direction.CW)
-            }
-        )
-        if (icon != null) {
-            canvas.drawBitmap(
-                icon,
-                null,
-                iconRect,
-                Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG),
-            )
-        } else {
-            canvas.drawRect(iconRect, fill(StampPalette.OBSIDIAN_RAISED))
-            canvas.drawRoundRect(iconRect, headerIconRadius(dp), headerIconRadius(dp), stroke(StampPalette.SIGNAL_AMBER, dp))
-        }
-        canvas.restore()
-        val metrics = brand.fontMetrics
-        canvas.drawText(
-            APP_NAME,
-            iconRect.right + HEADER_ICON_GAP_DP * dp,
-            iconRect.centerY() - (metrics.ascent + metrics.descent) / 2f,
-            brand,
-        )
-        y += headerHeight + step
-
-        // The city row is drawn by hand so the flag sits after the ellipsized text.
-        canvas.save()
-        canvas.translate(textLeft, y)
-        city.draw(canvas)
-        canvas.restore()
-        flag?.let {
-            canvas.drawText(
-                it,
-                textLeft + city.getLineWidth(0) + flagGap,
-                y + city.getLineBaseline(0),
-                flagPaint,
-            )
-        }
-        y += city.height + step
-        street?.let { drawLine(it) }
-        drawLine(coordinates)
-        drawLine(timestamp)
-        note?.let { drawLine(it) }
     }
 
     private fun headerIconSize(dp: Float): Float = HEADER_ICON_DP * dp

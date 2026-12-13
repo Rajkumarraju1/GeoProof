@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.rkdevstudios.geoproof.data.StampData
 import com.rkdevstudios.geoproof.render.PhotoProcessor
+import com.rkdevstudios.geoproof.render.OriginalStore
 import com.rkdevstudios.geoproof.render.StampCompositor
 import com.rkdevstudios.geoproof.render.appIconBitmap
 import kotlinx.coroutines.Dispatchers
@@ -87,8 +88,9 @@ class CameraController(private val context: Context) {
 
     /**
      * Captures a still, burns [stamp] into the full-resolution frame, and publishes the
-     * result to Pictures/GeoProof. The raw capture only ever lives in the cache directory,
-     * next to the stamped copy that reaches the gallery.
+     * result to Pictures/GeoProof. The clean frame is kept in app-private storage first, so
+     * an edit later can redraw the card without cropping or moving anything. The raw camera
+     * file only ever lives in the cache directory.
      */
     suspend fun capture(
         stamp: StampData,
@@ -101,11 +103,18 @@ class CameraController(private val context: Context) {
                 captureTo(capture, raw)
 
                 val photo = PhotoProcessor.read(raw) ?: error("Could not read the captured photo")
-                val stamped = StampCompositor.stamp(photo, stamp, map, stampIcon)
+                // Stored before the stamp is burnt in, so it stays clean.
+                val cleanName = OriginalStore.save(context, photo)
+                val recorded = if (cleanName != null) {
+                    stamp.copy(rawFile = cleanName)
+                } else {
+                    stamp
+                }
+                val stamped = StampCompositor.stamp(photo, recorded, map, stampIcon)
                 if (stamped !== photo) photo.recycle()
 
                 try {
-                    PhotoProcessor.save(context, stamped)
+                    PhotoProcessor.save(context, stamped, recorded)
                 } finally {
                     stamped.recycle()
                 }
