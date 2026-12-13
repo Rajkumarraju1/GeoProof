@@ -1,6 +1,9 @@
 package com.rkdevstudios.geoproof.data
 
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -18,6 +21,8 @@ data class StampData(
     val headingDegrees: Float? = null,
     val address: PostalAddress? = null,
     val capturedAtMillis: Long,
+    /** The user's own note, drawn only when they typed one. */
+    val note: String? = null,
 ) {
     val hasFix: Boolean get() = latitude != null && longitude != null
 
@@ -29,6 +34,21 @@ data class StampData(
             return String.format(
                 Locale.US,
                 "%.5f° %s, %.5f° %s",
+                abs(lat),
+                if (lat >= 0) "N" else "S",
+                abs(lon),
+                if (lon >= 0) "E" else "W"
+            )
+        }
+
+    /** e.g. `Lat 26.91243° N   Long 75.78727° E`, the card's coordinate row. */
+    val latLongLine: String
+        get() {
+            val lat = latitude ?: return "LOCATION UNAVAILABLE"
+            val lon = longitude ?: return "LOCATION UNAVAILABLE"
+            return String.format(
+                Locale.US,
+                "Lat %.5f° %s   Long %.5f° %s",
                 abs(lat),
                 if (lat >= 0) "N" else "S",
                 abs(lon),
@@ -49,6 +69,24 @@ data class StampData(
         get() {
             val heading = headingDegrees ?: return "—"
             return String.format(Locale.US, "%03d° %s", heading.roundToInt() % 360, cardinalOf(heading))
+        }
+
+    /** e.g. `Thursday, 03/12/2026 09:52 PM GMT +05:30` */
+    val captureTimestamp: String
+        get() {
+            val time = SimpleDateFormat("EEEE, dd/MM/yyyy hh:mm a", Locale.US)
+                .format(Date(capturedAtMillis))
+            val offsetMinutes = TimeZone.getDefault().getOffset(capturedAtMillis) / 60_000
+            val sign = if (offsetMinutes >= 0) "+" else "-"
+            val minutes = abs(offsetMinutes)
+            return String.format(
+                Locale.US,
+                "%s GMT %s%02d:%02d",
+                time,
+                sign,
+                minutes / 60,
+                minutes % 60
+            )
         }
 
     /** Resolved address when geocoding succeeded, otherwise the raw coordinates. */

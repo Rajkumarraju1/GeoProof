@@ -1,6 +1,7 @@
 package com.rkdevstudios.geoproof.ui.camera
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Size
 import androidx.camera.core.CameraSelector
@@ -16,7 +17,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.rkdevstudios.geoproof.data.StampData
 import com.rkdevstudios.geoproof.render.PhotoProcessor
 import com.rkdevstudios.geoproof.render.StampCompositor
-import com.rkdevstudios.geoproof.render.StampTemplate
+import com.rkdevstudios.geoproof.render.appIconBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -33,6 +34,9 @@ class CameraController(private val context: Context) {
     private var provider: ProcessCameraProvider? = null
     private var imageCapture: ImageCapture? = null
     private var flashMode: Int = ImageCapture.FLASH_MODE_AUTO
+
+    /** The launcher icon burnt beside the app name in the card header. */
+    private val stampIcon: Bitmap? by lazy { appIconBitmap(context) }
 
     /** Binds preview + still capture for [lensFacing] to the screen lifecycle. */
     suspend fun bind(lifecycleOwner: LifecycleOwner, previewView: PreviewView, lensFacing: Int) {
@@ -82,11 +86,14 @@ class CameraController(private val context: Context) {
     }
 
     /**
-     * Captures a still, burns [stamp] into the full-resolution frame with [template], and
-     * publishes the result to Pictures/GeoProof. The raw capture only ever lives in the
-     * cache directory, next to the stamped copy that reaches the gallery.
+     * Captures a still, burns [stamp] into the full-resolution frame, and publishes the
+     * result to Pictures/GeoProof. The raw capture only ever lives in the cache directory,
+     * next to the stamped copy that reaches the gallery.
      */
-    suspend fun capture(stamp: StampData, template: StampTemplate): Uri =
+    suspend fun capture(
+        stamp: StampData,
+        map: Bitmap?,
+    ): Uri =
         withContext(Dispatchers.IO) {
             val capture = imageCapture ?: error("Camera is still starting")
             val raw = File.createTempFile("geoproof_raw_", ".jpg", context.cacheDir)
@@ -94,7 +101,7 @@ class CameraController(private val context: Context) {
                 captureTo(capture, raw)
 
                 val photo = PhotoProcessor.read(raw) ?: error("Could not read the captured photo")
-                val stamped = StampCompositor.stamp(photo, stamp, template)
+                val stamped = StampCompositor.stamp(photo, stamp, map, stampIcon)
                 if (stamped !== photo) photo.recycle()
 
                 try {

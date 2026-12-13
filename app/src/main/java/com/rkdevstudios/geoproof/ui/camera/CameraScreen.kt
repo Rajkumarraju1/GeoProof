@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -23,6 +22,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -38,9 +39,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -68,9 +72,12 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -79,19 +86,23 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rkdevstudios.geoproof.data.LocationStatus
+import com.rkdevstudios.geoproof.data.PhotoStore
 import com.rkdevstudios.geoproof.data.StampData
 import com.rkdevstudios.geoproof.data.hasLocationPermission
 import com.rkdevstudios.geoproof.data.hasPreciseLocationPermission
 import com.rkdevstudios.geoproof.openPrivacyPolicy
-import com.rkdevstudios.geoproof.render.StampTemplate
+import com.rkdevstudios.geoproof.render.StampCard
+import com.rkdevstudios.geoproof.render.appIconBitmap
 import com.rkdevstudios.geoproof.ui.components.GeoProofMark
 import com.rkdevstudios.geoproof.ui.theme.EmeraldLock
 import com.rkdevstudios.geoproof.ui.theme.GraphiteHairline
 import com.rkdevstudios.geoproof.ui.theme.MutedSteel
 import com.rkdevstudios.geoproof.ui.theme.ObsidianCarbon
+import com.rkdevstudios.geoproof.ui.theme.ObsidianRaised
 import com.rkdevstudios.geoproof.ui.theme.PureFrost
 import com.rkdevstudios.geoproof.ui.theme.SignalAmber
 import com.rkdevstudios.geoproof.ui.theme.SlateGlass
+import com.rkdevstudios.geoproof.ui.theme.StampPalette
 import com.rkdevstudios.geoproof.ui.theme.WarningCoral
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -184,11 +195,16 @@ private fun CameraContent(modifier: Modifier = Modifier) {
 
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
-    var template by rememberSaveable { mutableStateOf(StampTemplate.Tactical) }
     var isCapturing by remember { mutableStateOf(false) }
     var thumbnail by remember { mutableStateOf<Bitmap?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var savedTicks by remember { mutableIntStateOf(0) }
+    var noteDialog by remember { mutableStateOf(false) }
+
+    // The left slot shows the last stamped JPEG, found again from disk after a restart.
+    var lastPhoto by remember { mutableStateOf<Uri?>(null) }
+    // Tapping that slot opens the newest stamped photo full screen, never the camera roll.
+    var viewerOpen by remember { mutableStateOf(false) }
 
     // The live card carries a running clock, so the viewfinder always reads as live.
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -207,6 +223,16 @@ private fun CameraContent(modifier: Modifier = Modifier) {
 
     LaunchedEffect(flashMode) {
         controller.applyFlashMode(flashMode)
+    }
+
+    LaunchedEffect(Unit) {
+        val latest = withContext(Dispatchers.IO) { PhotoStore.latest(context) } ?: return@LaunchedEffect
+        // A capture that finished first wins; this only fills an empty slot.
+        if (lastPhoto != null) return@LaunchedEffect
+        lastPhoto = latest
+        thumbnail = withContext(Dispatchers.IO) {
+            PhotoStore.decode(context, latest, THUMBNAIL_PX)
+        }
     }
 
     DisposableEffect(Unit) {
@@ -232,15 +258,30 @@ private fun CameraContent(modifier: Modifier = Modifier) {
         isCapturing = true
         scope.launch {
             val uri = runCatching {
-                controller.capture(viewModel.stampForCapture(), template)
+                controller.capture(viewModel.stampForCapture(), viewModel.mapForCapture())
             }.getOrNull()
             if (uri != null) {
-                thumbnail = withContext(Dispatchers.IO) { decodeThumbnail(context, uri, 96) }
+                PhotoStore.remember(context, uri)
+                lastPhoto = uri
+                thumbnail = withContext(Dispatchers.IO) {
+                    PhotoStore.decode(context, uri, THUMBNAIL_PX)
+                }
                 savedTicks += 1
             } else {
                 errorMessage = "Could not save the photo"
             }
             isCapturing = false
+        }
+    }
+
+    // The viewer can delete the newest photo, so the slot is read again when it closes.
+    fun refreshSlot() {
+        scope.launch {
+            val latest = withContext(Dispatchers.IO) { PhotoStore.latest(context) }
+            lastPhoto = latest
+            thumbnail = latest?.let {
+                withContext(Dispatchers.IO) { PhotoStore.decode(context, it, THUMBNAIL_PX) }
+            }
         }
     }
 
@@ -311,22 +352,37 @@ private fun CameraContent(modifier: Modifier = Modifier) {
                 .windowInsetsPadding(
                     WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
                 )
-                .padding(horizontal = 24.dp, vertical = if (landscape) 12.dp else 24.dp),
+                .padding(bottom = if (landscape) 12.dp else 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            LiveLocationCard(state = uiState, nowMillis = nowMillis)
+            if (uiState.fix != null) {
+                MapStampCard(
+                    state = uiState,
+                    nowMillis = nowMillis,
+                    onEditNote = { noteDialog = true }
+                )
+            } else {
+                LiveLocationCard(
+                    state = uiState,
+                    nowMillis = nowMillis,
+                    modifier = Modifier.padding(
+                        horizontal = 24.dp,
+                        vertical = if (landscape) 12.dp else 24.dp
+                    )
+                )
+            }
             Spacer(Modifier.height(if (landscape) 10.dp else 14.dp))
-            TemplateButton(
-                template = template,
-                onClick = { template = template.next() }
-            )
-            Spacer(Modifier.height(if (landscape) 12.dp else 18.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ThumbnailSlot(bitmap = thumbnail)
+                ThumbnailSlot(
+                    bitmap = thumbnail,
+                    onClick = { viewerOpen = true }
+                )
 
                 ShutterButton(isCapturing = isCapturing, onClick = { capture() })
 
@@ -369,6 +425,26 @@ private fun CameraContent(modifier: Modifier = Modifier) {
                     textAlign = TextAlign.Center
                 )
             }
+        }
+
+        if (viewerOpen) {
+            PhotoViewerDialog(
+                onDismiss = {
+                    viewerOpen = false
+                    refreshSlot()
+                }
+            )
+        }
+
+        if (noteDialog) {
+            NoteDialog(
+                note = uiState.note,
+                onDismiss = { noteDialog = false },
+                onConfirm = {
+                    viewModel.onNoteChanged(it)
+                    noteDialog = false
+                }
+            )
         }
     }
 }
@@ -444,14 +520,17 @@ private fun ShutterButton(isCapturing: Boolean, onClick: () -> Unit) {
     }
 }
 
+/** The last stamped photo; tapping it opens the stamped-photo gallery. */
 @Composable
-private fun ThumbnailSlot(bitmap: Bitmap?) {
+private fun ThumbnailSlot(bitmap: Bitmap?, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(SlateGlass)
-            .border(1.dp, GraphiteHairline, RoundedCornerShape(12.dp)),
+            .border(1.dp, GraphiteHairline, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "Last captured photo" },
         contentAlignment = Alignment.Center
     ) {
         if (bitmap != null) {
@@ -476,7 +555,11 @@ private fun ThumbnailSlot(bitmap: Bitmap?) {
  * the stamp will engrave. Without a fix it says why, instead of showing stale numbers.
  */
 @Composable
-private fun LiveLocationCard(state: CameraUiState, nowMillis: Long) {
+private fun LiveLocationCard(
+    state: CameraUiState,
+    nowMillis: Long,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val fix = state.fix
     val stamp = StampData(
@@ -509,7 +592,7 @@ private fun LiveLocationCard(state: CameraUiState, nowMillis: Long) {
 
     val shape = RoundedCornerShape(18.dp)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(SlateGlass)
@@ -558,6 +641,16 @@ private fun LiveLocationCard(state: CameraUiState, nowMillis: Long) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = secondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedSteel,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            state.address?.detail?.let { detail ->
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = detail,
                     style = MaterialTheme.typography.bodySmall,
                     color = MutedSteel,
                     maxLines = 1,
@@ -616,6 +709,302 @@ private fun LiveLocationCard(state: CameraUiState, nowMillis: Long) {
     }
 }
 
+/**
+ * The live viewfinder card. It mirrors [StampCard] one-to-one — same outer margin,
+ * 100.dp map square, 4.dp accent bar and type scale — so the preview matches the JPEG.
+ */
+@Composable
+private fun MapStampCard(
+    state: CameraUiState,
+    nowMillis: Long,
+    onEditNote: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fix = state.fix
+    val stamp = StampData(
+        latitude = fix?.latitude,
+        longitude = fix?.longitude,
+        accuracyMeters = fix?.accuracyMeters,
+        altitudeMeters = fix?.altitudeMeters,
+        headingDegrees = state.headingDegrees,
+        address = state.address,
+        capturedAtMillis = nowMillis,
+        note = state.note.takeIf { it.isNotBlank() }
+    )
+
+    val address = state.address
+    val cityLine = address?.cityOnly ?: "CURRENT POSITION"
+    val cityFlag = address?.flag
+    val streetLine = listOfNotNull(address?.primary, address?.secondary, address?.detail)
+        .filter { it.isNotBlank() }
+        .joinToString(", ")
+    val accuracyColor = Color(StampPalette.accuracyArgb(fix?.accuracyMeters))
+    val context = LocalContext.current
+    val appIcon = remember { appIconBitmap(context) }
+    val shape = RoundedCornerShape(StampCard.CARD_RADIUS_DP.dp)
+    val mapShape = RoundedCornerShape(StampCard.MAP_RADIUS_DP.dp)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = StampCard.OUTER_MARGIN_DP.dp)
+            .clip(shape)
+            .background(SlateGlass)
+            .border(1.dp, GraphiteHairline, shape)
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(StampCard.COLUMN_GAP_DP.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(StampCard.ACCENT_BAR_DP.dp)
+                .fillMaxHeight()
+                .background(SignalAmber)
+        )
+
+        Box(
+            modifier = Modifier
+                .padding(top = StampCard.CARD_PAD_DP.dp)
+                .size(StampCard.MAP_SIZE_DP.dp)
+                .clip(mapShape)
+                .background(ObsidianRaised)
+                .border(1.dp, GraphiteHairline, mapShape)
+        ) {
+            val tile = state.mapThumbnail
+            if (tile != null) {
+                Image(
+                    bitmap = tile.asImageBitmap(),
+                    contentDescription = "Satellite map of the current location",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                OfflineMapGraphic(Modifier.fillMaxSize())
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(
+                    top = 10.dp,
+                    end = StampCard.CARD_PAD_DP.dp,
+                    bottom = StampCard.CARD_PAD_DP.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "GEOPROOF",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = StampCard.LABEL_SP.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.sp
+                    ),
+                    color = SignalAmber
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val mark = Modifier
+                        .size(StampCard.HEADER_ICON_DP.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                    if (appIcon != null) {
+                        Image(
+                            bitmap = appIcon.asImageBitmap(),
+                            contentDescription = null,
+                            modifier = mark
+                        )
+                    } else {
+                        Box(mark.border(1.dp, SignalAmber, RoundedCornerShape(3.dp)))
+                    }
+                    Text(
+                        text = StampCard.APP_NAME,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = StampCard.HEADER_NAME_SP.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.sp
+                        ),
+                        color = PureFrost
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = cityLine,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = StampCard.CITY_SP.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.sp
+                    ),
+                    color = PureFrost,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (cityFlag != null) {
+                    Text(
+                        text = cityFlag,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = StampCard.CITY_SP.sp,
+                            letterSpacing = 0.sp
+                        )
+                    )
+                }
+            }
+            if (streetLine.isNotEmpty()) {
+                Text(
+                    text = streetLine,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = StampCard.ADDRESS_SP.sp,
+                        letterSpacing = 0.sp
+                    ),
+                    color = MutedSteel,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = stamp.latLongLine,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = StampCard.COORDINATE_SP.sp,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 0.sp
+                ),
+                color = MutedSteel,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = stamp.captureTimestamp,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = StampCard.TIMESTAMP_SP.sp,
+                        letterSpacing = 0.sp
+                    ),
+                    color = MutedSteel,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Text(
+                    text = "GPS ${stamp.accuracyLine}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = StampCard.TIMESTAMP_SP.sp,
+                        letterSpacing = 0.sp
+                    ),
+                    color = accuracyColor,
+                    maxLines = 1
+                )
+            }
+            Text(
+                text = if (state.note.isBlank()) "ADD NOTE" else "Note : ${state.note}",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = StampCard.NOTE_SP.sp,
+                    letterSpacing = 0.sp
+                ),
+                color = if (state.note.isBlank()) MutedSteel.copy(alpha = 0.7f) else MutedSteel,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(onClick = onEditNote)
+                    .padding(vertical = 2.dp)
+            )
+        }
+    }
+}
+
+/** Radar grid and amber pin: the map square when the tile cannot be fetched. */
+@Composable
+private fun OfflineMapGraphic(modifier: Modifier = Modifier) {
+    Box(modifier = modifier.background(Color(0xFF15181D))) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val middle = Offset(size.width / 2f, size.height / 2f)
+            val radius = size.minDimension * 0.40f
+            val hairline = 1.dp.toPx()
+
+            repeat(3) { index ->
+                drawCircle(
+                    color = GraphiteHairline,
+                    radius = radius * (index + 1) / 3f,
+                    center = middle,
+                    style = Stroke(width = hairline)
+                )
+            }
+            drawLine(GraphiteHairline, Offset(middle.x - radius, middle.y), Offset(middle.x + radius, middle.y), hairline)
+            drawLine(GraphiteHairline, Offset(middle.x, middle.y - radius), Offset(middle.x, middle.y + radius), hairline)
+
+            val pinRadius = radius * 0.22f
+            val pinCenter = Offset(middle.x, middle.y - pinRadius * 0.6f)
+            drawCircle(SignalAmber, pinRadius, pinCenter)
+            drawCircle(Color(0xFF15181D), pinRadius * 0.42f, pinCenter)
+            drawPath(
+                Path().apply {
+                    moveTo(middle.x - pinRadius * 0.55f, middle.y + pinRadius * 0.15f)
+                    lineTo(middle.x, middle.y + pinRadius * 1.3f)
+                    lineTo(middle.x + pinRadius * 0.55f, middle.y + pinRadius * 0.15f)
+                    close()
+                },
+                SignalAmber
+            )
+            drawLine(
+                color = SignalAmber,
+                start = Offset(middle.x, middle.y - radius),
+                end = Offset(middle.x, middle.y - radius * 0.8f),
+                strokeWidth = 1.5.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+@Composable
+private fun NoteDialog(
+    note: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var text by remember(note) { mutableStateOf(note) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ObsidianRaised,
+        titleContentColor = PureFrost,
+        textContentColor = MutedSteel,
+        title = { Text("Note for the stamp", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { if (it.length <= 120) text = it },
+                placeholder = { Text("Site inspection, block, visit purpose…") },
+                maxLines = 3
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(text.trim()) }) {
+                Text("SAVE", color = SignalAmber)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CANCEL", color = MutedSteel)
+            }
+        }
+    )
+}
+
 /** `ALT 920 m   ·   ±4 m`, only the readings the fix actually has. */
 private fun liveReadings(stamp: StampData): String? = listOfNotNull(
     stamp.altitudeMeters?.let { "ALT ${stamp.altitudeLine}" },
@@ -651,20 +1040,6 @@ private fun noFixNote(status: LocationStatus): String = when (status) {
     LocationStatus.Disabled -> "Device location is off. Turn it on so the stamp can carry the place."
     LocationStatus.Unavailable -> "No location provider is responding right now."
     else -> "Waiting for a high-accuracy fix from the GPS."
-}
-
-@Composable
-private fun TemplateButton(template: StampTemplate, onClick: () -> Unit) {
-    Pill(
-        modifier = Modifier.clickable(onClick = onClick),
-        background = SlateGlass
-    ) {
-        Text(
-            text = template.label,
-            style = MaterialTheme.typography.labelSmall,
-            color = SignalAmber
-        )
-    }
 }
 
 /** Flash state as a bolt: solid on, hairline auto, struck through off. */
@@ -914,13 +1289,4 @@ private fun nextFlashMode(mode: Int): Int = when (mode) {
     else -> ImageCapture.FLASH_MODE_AUTO
 }
 
-private fun decodeThumbnail(context: Context, uri: Uri, targetPx: Int): Bitmap? = runCatching {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-
-    var sample = 1
-    while (bounds.outWidth / (sample * 2) >= targetPx) sample *= 2
-
-    val options = BitmapFactory.Options().apply { inSampleSize = sample }
-    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-}.getOrNull()
+private const val THUMBNAIL_PX = 96

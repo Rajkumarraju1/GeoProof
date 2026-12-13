@@ -16,6 +16,14 @@ object StampPalette {
     val WARNING_CORAL = 0xFFF59E0B.toInt()
     val PURE_FROST = 0xFFF8FAFC.toInt()
     val MUTED_STEEL = 0xFF94A3B8.toInt()
+
+    /** Colour for a GPS accuracy reading: emerald under 10 m, amber under 50 m, coral beyond. */
+    fun accuracyArgb(accuracyMeters: Float?): Int = when {
+        accuracyMeters == null -> MUTED_STEEL
+        accuracyMeters <= 10f -> EMERALD_LOCK
+        accuracyMeters <= 50f -> SIGNAL_AMBER
+        else -> WARNING_CORAL
+    }
 }
 
 /** Obsidian Carbon — the base canvas. */

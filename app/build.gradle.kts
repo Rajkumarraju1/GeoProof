@@ -26,14 +26,22 @@ android {
         applicationId = "com.rkdevstudios.geoproof"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 7
+        versionName = "1.0.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // The Static Maps key stays in local.properties; the app reads it from BuildConfig.
+        buildConfigField(
+            "String",
+            "MAPS_STATIC_API_KEY",
+            "\"${localProperties.getProperty("MAPS_STATIC_API_KEY").orEmpty().trim()}\""
+        )
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     signingConfigs {
@@ -52,7 +60,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -89,6 +98,8 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.play.services.location)
     implementation(libs.androidx.exifinterface)
+    // Overrides the outdated 1.1.0 pinned transitively by camera-view/appcompat and play-services.
+    implementation(libs.androidx.fragment)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

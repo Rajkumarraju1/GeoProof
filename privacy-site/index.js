@@ -85,7 +85,7 @@ const PAGE = `<!doctype html>
   <header>
     <div class="brand">GeoProof · Privacy Policy</div>
     <h1>Your location is stamped into your photo, not sent to us.</h1>
-    <div class="dates">Effective 3 December 2026 · Last updated 3 December 2026</div>
+    <div class="dates">Effective 3 December 2026 · Last updated 4 December 2026</div>
   </header>
 
   <p>
@@ -101,12 +101,12 @@ const PAGE = `<!doctype html>
     <p><strong>In short</strong></p>
     <ul>
       <li>GeoProof has <strong>no user accounts</strong>. Nothing to sign up for, nothing to sign in to.</li>
-      <li>GeoProof has <strong>no internet permission</strong>. The app itself cannot send your location, photos or usage anywhere.</li>
       <li>There are <strong>no ads, no analytics and no third-party tracking SDKs</strong>.</li>
       <li>Your photos stay in your device gallery. The developer never receives them and never sells data.</li>
-      <li>The only information that leaves your device is the coordinate sent to the device's
-        built-in geocoding service when you allow an address to be resolved — see
-        <a href="#sharing">Sharing</a>.</li>
+      <li>The only information that leaves your device is the coordinate you are stamping,
+        sent to two Google services on your device's behalf: Android's geocoding service for
+        the street address, and the Google Static Maps API for the small satellite thumbnail
+        on the stamp — see <a href="#sharing">Sharing</a>.</li>
     </ul>
   </div>
 
@@ -165,6 +165,17 @@ const PAGE = `<!doctype html>
     identifier to the lookup, and does not keep the resolved address in storage.
   </p>
 
+  <h3>Satellite map thumbnail</h3>
+  <p>
+    When a location fix is available, GeoProof asks the Google Static Maps API for a
+    small satellite image centred on that coordinate and draws it in the stamp card.
+    The request carries the latitude, longitude and the app's API key — no account,
+    photo or identifier. A fetched thumbnail is held in memory only, reused while you
+    stay within a few metres of the same spot so the service is not called again, and
+    discarded when the app closes. If the request fails or the device is offline, the
+    card draws a built-in radar graphic instead.
+  </p>
+
   <h3>Device and technical information</h3>
   <p>
     GeoProof uses the current time and the screen configuration to draw the stamp and
@@ -176,16 +187,26 @@ const PAGE = `<!doctype html>
 
   <h2 id="sharing">2. What leaves your device</h2>
   <p>
-    GeoProof does not operate a server and the app has no internet permission, so the
-    developer never receives your location, your photos or your usage data.
+    GeoProof does not operate a server, and the developer never receives your
+    location, your photos or your usage data.
   </p>
   <p>
-    The one exception is the address lookup described above. Android's geocoding
-    service (on most devices, a Google service) is asked to resolve the coordinate
-    you are stamping, so that coordinate is processed by that provider under its own
-    privacy policy. The provider returns a place name, which GeoProof draws on the
-    stamp. This happens only while the camera is open and only for the position being
-    stamped.
+    The app makes two kinds of network request, both to Google services on your
+    device's behalf, and both carrying only the coordinate being stamped:
+  </p>
+  <ul>
+    <li><strong>Address lookup</strong> — Android's geocoding service (on most devices a
+      Google service) resolves the coordinate into a place name that GeoProof draws on
+      the stamp.</li>
+    <li><strong>Satellite thumbnail</strong> — the Google Static Maps API returns a small
+      satellite image of that coordinate for the stamp card.</li>
+  </ul>
+  <p>
+    As with any web request, the provider also sees the technical details needed to
+    answer it, such as your IP address, and processes the request under its own privacy
+    policy. GeoProof sends no account, advertising ID, photo or usage data with either
+    request, and both happen only while the camera is open and only for the position
+    being stamped.
   </p>
   <p>
     Besides that, data leaves your device only when you choose to share or export a
@@ -202,8 +223,8 @@ const PAGE = `<!doctype html>
   <ul>
     <li><strong>Stamped photos</strong> live in your device's gallery, in
       <em>Pictures/GeoProof</em>. They stay there until you delete them.</li>
-    <li><strong>Live location readings</strong> exist in memory only while the camera
-      screen is open, and disappear when you leave it.</li>
+    <li><strong>Live location readings and the satellite thumbnail</strong> exist in
+      memory only while the camera screen is open, and disappear when you leave it.</li>
     <li><strong>On Android 9 and older</strong>, GeoProof requests storage write
       access so it can save into the gallery. Newer versions save through MediaStore
       without that permission.</li>
@@ -227,6 +248,9 @@ const PAGE = `<!doctype html>
       example <em>±2000 m</em>, so a reader can see the position is not exact. You
       can switch to precise at any time in Android Settings → Apps → GeoProof →
       Permissions → Location.</li>
+    <li><strong>Internet</strong> — used only for the two Google lookups described in
+      <a href="#sharing">What leaves your device</a>. With no connection, the stamp
+      shows coordinates and the offline map graphic.</li>
     <li><strong>Revoking access</strong> — you can change or revoke any permission in
       Android settings; the app re-checks when you return to it. GeoProof has no
       access to location or the camera in the background.</li>
@@ -248,8 +272,8 @@ const PAGE = `<!doctype html>
 
   <h2>6. Security</h2>
   <p>
-    Because your location and photos are processed on your device and never uploaded,
-    they are protected by your device's own security: your screen lock, your app
+    Because GeoProof processes your location and photos on your device and never
+    uploads them, they are protected by your device's own security: your screen lock, your app
     permissions and Android's storage sandbox. The developer cannot access your photos
     or your location. Keep your device lock enabled and be careful about where you share
     stamped photos, since they are designed to reveal where they were taken.
@@ -258,9 +282,9 @@ const PAGE = `<!doctype html>
   <h2>7. International users</h2>
   <p>
     The developer does not transfer your data internationally, because the developer
-    receives no data. The geocoding provider described in
-    <a href="#sharing">What leaves your device</a> processes the coordinate according
-    to its own policy and infrastructure. GeoProof does not use geofencing, regional
+    receives no data. The Google services described in
+    <a href="#sharing">What leaves your device</a> process the coordinate according
+    to their own policies and infrastructure. GeoProof does not use geofencing, regional
     restrictions or a login to access this policy.
   </p>
 

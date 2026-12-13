@@ -1,6 +1,7 @@
 package com.rkdevstudios.geoproof.ui.camera
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.location.Location
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
@@ -12,6 +13,7 @@ import com.rkdevstudios.geoproof.data.LocationStatus
 import com.rkdevstudios.geoproof.data.LocationTracker
 import com.rkdevstudios.geoproof.data.PostalAddress
 import com.rkdevstudios.geoproof.data.StampData
+import com.rkdevstudios.geoproof.data.StaticMapRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,11 +30,14 @@ data class CameraUiState(
     val fix: LocationFix? = null,
     val address: PostalAddress? = null,
     val headingDegrees: Float? = null,
+    /** Satellite tile for the current fix, or null while it is missing (offline card). */
+    val mapThumbnail: Bitmap? = null,
+    val note: String = "",
 )
 
 /**
- * Single source of truth for the camera screen's live readings. It owns the location
- * and compass subscriptions for as long as the screen lives, and freezes everything
+ * Single source of truth for the camera screen's live readings. It owns the location,
+ * compass and map subscriptions for as long as the screen lives, and freezes everything
  * into a [StampData] at the moment of capture.
  */
 class CameraViewModel(application: Application) : AndroidViewModel(application) {
@@ -41,12 +46,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val locationTracker = LocationTracker(context)
     private val addressResolver = AddressResolver(context)
     private val compassManager = CompassManager(context)
+    private val mapRepository = StaticMapRepository()
 
     private val _uiState = MutableStateFlow(CameraUiState())
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
 
     private var locationJob: Job? = null
     private var addressJob: Job? = null
+    private var mapJob: Job? = null
     private var addressAnchor: LocationFix? = null
     private var lastAddressAttemptMillis = 0L
 
@@ -75,6 +82,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         startLocationUpdates()
     }
 
+    fun onNoteChanged(note: String) {
+        _uiState.update { it.copy(note = note.take(MAX_NOTE_LENGTH)) }
+    }
+
     /** Frozen snapshot for the stamp renderer at the moment the shutter fires. */
     fun stampForCapture(): StampData {
         val state = _uiState.value
@@ -86,8 +97,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             altitudeMeters = fix?.altitudeMeters,
             headingDegrees = state.headingDegrees,
             address = state.address,
-            capturedAtMillis = System.currentTimeMillis()
+            capturedAtMillis = System.currentTimeMillis(),
+            note = state.note.takeIf { it.isNotBlank() },
         )
+    }
+
+    /**
+     * The satellite tile for the fix being captured, when one is already cached. The capture
+     * path never waits on the network: a missing tile becomes the offline card instead.
+     */
+    fun mapForCapture(): Bitmap? {
+        val fix = _uiState.value.fix ?: return null
+        return mapRepository.cached(fix.latitude, fix.longitude)
     }
 
     private fun startLocationUpdates() {
@@ -111,6 +132,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update {
                         it.copy(locationStatus = LocationStatus.Fixed, fix = fix)
                     }
+                    refreshMap(fix)
                     resolveAddressIfNeeded(fix)
                 }
         }
@@ -121,6 +143,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         locationJob = null
         addressJob?.cancel()
         addressJob = null
+        mapJob?.cancel()
+        mapJob = null
+    }
+
+    /**
+     * Asks the repository for the tile of the latest fix; the repository answers from cache
+     * unless the position moved past its refresh radius, so this costs no quota while the
+     * phone stands still.
+     */
+    private fun refreshMap(fix: LocationFix) {
+        if (mapJob?.isActive == true) return
+        mapJob = viewModelScope.launch {
+            val tile = mapRepository.tile(fix.latitude, fix.longitude)
+            if (tile != null) {
+                _uiState.update { it.copy(mapThumbnail = tile) }
+            }
+        }
     }
 
     /**
@@ -156,6 +195,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
 private const val ADDRESS_REFRESH_METRES = 40f
 private const val ADDRESS_THROTTLE_MS = 12_000L
+private const val MAX_NOTE_LENGTH = 120
 
 private fun distanceMeters(from: LocationFix, to: LocationFix): Float {
     val result = FloatArray(1)
